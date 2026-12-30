@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -48,8 +49,10 @@ class SettingsRepository @Inject constructor(
         val pregnant = booleanPreferencesKey("pregnant")
         /** Account the cached profile belongs to (see [ProfileOwner]). */
         val owner = stringPreferencesKey("owner")
+        /** Id of the last change not saved in the cloud yet (made offline); absent when everything is saved. */
+        val pending = stringPreferencesKey("pending_push")
         /** Personal data; sound, voice and theme belong to the phone and are kept. */
-        val profile = listOf(name, level, goal, equipment, rest, onboarded, pregnant)
+        val profile = listOf(name, level, goal, equipment, rest, onboarded, pregnant, pending)
     }
 
     /** The signed-in account's settings: another account's cached profile is never exposed. */
@@ -65,8 +68,12 @@ class SettingsRepository @Inject constructor(
     suspend fun update(transform: (UserSettings) -> UserSettings) {
         val updated = transform(current())
         val uid = auth.userId
+        val change = UUID.randomUUID().toString()
         context.dataStore.edit { p ->
-            if (uid != null) p[Keys.owner] = uid
+            if (uid != null) {
+                p[Keys.owner] = uid
+                p[Keys.pending] = change
+            }
             p[Keys.name] = updated.displayName
             p[Keys.level] = updated.level.slug
             p[Keys.goal] = updated.goal.slug
@@ -78,7 +85,7 @@ class SettingsRepository @Inject constructor(
             p[Keys.onboarded] = updated.onboarded
             p[Keys.pregnant] = updated.pregnant
         }
-        pushProfile(updated)
+        pushProfile(updated, change)
     }
 
     suspend fun setDarkTheme(dark: Boolean) {
@@ -109,12 +116,15 @@ class SettingsRepository @Inject constructor(
         val client = supabase.client ?: return
         val uid = auth.userId ?: return
         claimProfile(uid)
+        // Changes made offline go up first: the older cloud copy must not overwrite them.
+        context.dataStore.data.first()[Keys.pending]?.let { return pushProfile(current(), it) }
         runCatching {
             client.from("profiles").select { filter { eq("id", uid) } }.decodeSingleOrNull<ProfileDto>()
         }.onSuccess { remote ->
             if (remote != null && remote.equipment.isNotEmpty()) {
                 context.dataStore.edit { p ->
-                    if (p[Keys.owner] != uid) return@edit // signed out or switched account meanwhile
+                    // Signed out, switched account or changed something meanwhile.
+                    if (p[Keys.owner] != uid || p[Keys.pending] != null) return@edit
                     remote.displayName?.let { p[Keys.name] = it }
                     p[Keys.level] = Level.fromSlug(remote.level).slug
                     p[Keys.goal] = Goal.fromSlug(remote.goal).slug
@@ -127,13 +137,15 @@ class SettingsRepository @Inject constructor(
         }.onFailure { Log.w(TAG, "pullProfile failed", it) }
     }
 
-    private suspend fun pushProfile(s: UserSettings) {
+    private suspend fun pushProfile(s: UserSettings, change: String) {
         val client = supabase.client ?: return
         val uid = auth.userId ?: return
         runCatching {
             client.from("profiles").upsert(
                 ProfileDto(uid, s.displayName, s.level.slug, s.goal.slug, s.equipment.toList(), s.restBetweenSetsSeconds, s.pregnant),
             )
+        }.onSuccess {
+            context.dataStore.edit { if (it[Keys.pending] == change) it.remove(Keys.pending) }
         }.onFailure { Log.w(TAG, "pushProfile failed", it) }
     }
 

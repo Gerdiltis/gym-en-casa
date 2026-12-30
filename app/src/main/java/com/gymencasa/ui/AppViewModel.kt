@@ -13,7 +13,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -61,7 +60,7 @@ class AppViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            auth.state.distinctUntilChanged().filter { it == AuthState.SIGNED_IN }.collect {
+            auth.onlineUserId.collect {
                 settings.pullProfile()
                 exercises.refreshFromRemote()
                 workouts.requestSync()

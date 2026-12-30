@@ -13,6 +13,7 @@ import com.gymencasa.data.remote.SessionSetDto
 import com.gymencasa.data.remote.SupabaseProvider
 import com.gymencasa.data.remote.WorkoutSessionDto
 import com.gymencasa.data.repository.AuthRepository
+import com.gymencasa.data.repository.SessionCheck
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import io.github.jan.supabase.postgrest.from
@@ -31,7 +32,11 @@ class SyncWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result {
         val client = supabase.client ?: return Result.success()
-        val uid = auth.userId ?: return Result.success()
+        val uid = when (val session = auth.ensureSession()) {
+            is SessionCheck.Ready -> session.userId
+            SessionCheck.SignedOut -> return Result.success()
+            SessionCheck.Unreachable -> return retry()
+        }
         return try {
             for (w in workoutDao.unsynced(uid)) {
                 client.from("workout_sessions").upsert(
@@ -58,9 +63,11 @@ class SyncWorker @AssistedInject constructor(
             Result.success()
         } catch (e: Exception) {
             Log.w(NAME, "sync failed", e)
-            if (runAttemptCount < 5) Result.retry() else Result.failure()
+            retry()
         }
     }
+
+    private fun retry() = if (runAttemptCount < 5) Result.retry() else Result.failure()
 
     companion object { const val NAME = "sync" }
 }
