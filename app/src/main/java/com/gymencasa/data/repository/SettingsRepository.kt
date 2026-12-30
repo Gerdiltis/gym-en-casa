@@ -2,6 +2,7 @@ package com.gymencasa.data.repository
 
 import android.content.Context
 import android.util.Log
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -11,12 +12,14 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.gymencasa.data.remote.ProfileDto
 import com.gymencasa.data.remote.SupabaseProvider
+import com.gymencasa.domain.ProfileOwner
 import com.gymencasa.domain.model.Goal
 import com.gymencasa.domain.model.Level
 import com.gymencasa.domain.model.UserSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jan.supabase.postgrest.from
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
@@ -43,9 +46,17 @@ class SettingsRepository @Inject constructor(
         val onboarded = booleanPreferencesKey("onboarded")
         val darkTheme = booleanPreferencesKey("dark_theme")
         val pregnant = booleanPreferencesKey("pregnant")
+        /** Account the cached profile belongs to (see [ProfileOwner]). */
+        val owner = stringPreferencesKey("owner")
+        /** Personal data; sound, voice and theme belong to the phone and are kept. */
+        val profile = listOf(name, level, goal, equipment, rest, onboarded, pregnant)
     }
 
-    val settings: Flow<UserSettings> = context.dataStore.data.map { it.toSettings() }
+    /** The signed-in account's settings: another account's cached profile is never exposed. */
+    val settings: Flow<UserSettings> = combine(context.dataStore.data, auth.userIdFlow) { p, uid ->
+        if (ProfileOwner.matches(p[Keys.owner], uid)) p.toSettings()
+        else p.toMutablePreferences().apply { removeProfile() }.toSettings()
+    }
 
     val darkTheme: Flow<Boolean> = context.dataStore.data.map { it[Keys.darkTheme] ?: false }
 
@@ -53,7 +64,9 @@ class SettingsRepository @Inject constructor(
 
     suspend fun update(transform: (UserSettings) -> UserSettings) {
         val updated = transform(current())
+        val uid = auth.userId
         context.dataStore.edit { p ->
+            if (uid != null) p[Keys.owner] = uid
             p[Keys.name] = updated.displayName
             p[Keys.level] = updated.level.slug
             p[Keys.goal] = updated.goal.slug
@@ -72,15 +85,36 @@ class SettingsRepository @Inject constructor(
         context.dataStore.edit { it[Keys.darkTheme] = dark }
     }
 
+    private fun MutablePreferences.removeProfile() = Keys.profile.forEach { remove(it) }
+
+    /** On sign-out: forget the personal data cached on this phone (the cloud copy stays). */
+    suspend fun clearProfile() {
+        context.dataStore.edit { it.removeProfile(); it[Keys.owner] = ProfileOwner.UNKNOWN }
+    }
+
+    /** Signed out with a profile of unrecorded owner: whoever signs in next must not inherit it. */
+    suspend fun disownLegacyProfile() {
+        context.dataStore.edit { if (it[Keys.owner] == null) it[Keys.owner] = ProfileOwner.UNKNOWN }
+    }
+
+    private suspend fun claimProfile(uid: String) {
+        context.dataStore.edit {
+            if (!ProfileOwner.matches(it[Keys.owner], uid)) it.removeProfile()
+            it[Keys.owner] = uid
+        }
+    }
+
     /** After signing in on a new phone, restore the profile saved in the cloud. */
     suspend fun pullProfile() {
         val client = supabase.client ?: return
         val uid = auth.userId ?: return
+        claimProfile(uid)
         runCatching {
             client.from("profiles").select { filter { eq("id", uid) } }.decodeSingleOrNull<ProfileDto>()
         }.onSuccess { remote ->
             if (remote != null && remote.equipment.isNotEmpty()) {
                 context.dataStore.edit { p ->
+                    if (p[Keys.owner] != uid) return@edit // signed out or switched account meanwhile
                     remote.displayName?.let { p[Keys.name] = it }
                     p[Keys.level] = Level.fromSlug(remote.level).slug
                     p[Keys.goal] = Goal.fromSlug(remote.goal).slug

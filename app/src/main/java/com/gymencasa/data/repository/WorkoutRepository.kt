@@ -19,7 +19,9 @@ import com.gymencasa.data.sync.SyncWorker
 import com.gymencasa.domain.model.DayPlan
 import com.gymencasa.domain.session.CompletedSet
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flatMapLatest
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -27,6 +29,7 @@ import javax.inject.Singleton
 data class SavedRoutine(val routine: RoutineEntity, val items: List<RoutineItemEntity>)
 
 /** Workouts and routines: saved locally first, then pushed to Supabase by [SyncWorker]. */
+@OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
 class WorkoutRepository @Inject constructor(
     @param:ApplicationContext private val context: Context,
@@ -35,8 +38,8 @@ class WorkoutRepository @Inject constructor(
     private val auth: AuthRepository,
     private val supabase: SupabaseProvider,
 ) {
-    val workouts: Flow<List<WorkoutEntity>> = workoutDao.observeAll()
-    val routines: Flow<List<RoutineEntity>> = routineDao.observeAll()
+    val workouts: Flow<List<WorkoutEntity>> = auth.userIdFlow.flatMapLatest(workoutDao::observeAll)
+    val routines: Flow<List<RoutineEntity>> = auth.userIdFlow.flatMapLatest(routineDao::observeAll)
 
     suspend fun saveWorkout(
         plan: DayPlan,
@@ -64,7 +67,7 @@ class WorkoutRepository @Inject constructor(
 
     /** Slugs of the last workout, so suggestions can avoid repeating it. */
     suspend fun lastWorkoutSlugs(): Set<String> =
-        workoutDao.latest()?.let { w -> workoutDao.sets(w.id).map { it.exerciseSlug }.toSet() }.orEmpty()
+        workoutDao.latest(auth.userId)?.let { w -> workoutDao.sets(w.id).map { it.exerciseSlug }.toSet() }.orEmpty()
 
     suspend fun saveRoutine(name: String, plan: DayPlan): String {
         val id = UUID.randomUUID().toString()

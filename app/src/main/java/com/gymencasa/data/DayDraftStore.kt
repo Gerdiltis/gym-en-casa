@@ -38,5 +38,8 @@ class DayDraftStore @Inject constructor() {
     private val _draft = MutableStateFlow(DayDraft())
     val draft: StateFlow<DayDraft> = _draft
 
+    /** Another account: start the day from scratch. */
+    fun reset() { _draft.value = DayDraft() }
+
     fun update(transform: (DayDraft) -> DayDraft) = _draft.update(transform)
 }

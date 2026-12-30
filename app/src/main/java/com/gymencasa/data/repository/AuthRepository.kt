@@ -7,6 +7,9 @@ import io.github.jan.supabase.auth.status.SessionStatus
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
@@ -33,6 +36,15 @@ class AuthRepository @Inject constructor(
         } ?: flowOf(AuthState.SIGNED_OUT)
         combine(remote, localMode) { r, local -> if (local) AuthState.SIGNED_IN else r }
     }
+
+    /** Signed-in account, or null when signed out / in local-only mode. */
+    val userIdFlow: Flow<String?> =
+        (supabase.client?.auth?.sessionStatus?.map { (it as? SessionStatus.Authenticated)?.session?.user?.id } ?: flowOf(null))
+            .distinctUntilChanged()
+
+    /** Emits when there is really no session (not when an expired one just cannot be refreshed offline). */
+    val noSession: Flow<Unit> =
+        (supabase.client?.auth?.sessionStatus ?: emptyFlow()).filterIsInstance<SessionStatus.NotAuthenticated>().map { }
 
     val userId: String? get() = supabase.client?.auth?.currentUserOrNull()?.id
 
@@ -62,6 +74,8 @@ class AuthRepository @Inject constructor(
 
     suspend fun signOut() {
         localMode.value = false
-        supabase.client?.auth?.signOut()
+        val auth = supabase.client?.auth ?: return
+        // Offline the server cannot be told, but this phone must still forget the session.
+        runCatching { auth.signOut() }.onFailure { auth.clearSession() }
     }
 }

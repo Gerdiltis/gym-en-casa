@@ -108,8 +108,9 @@ interface ExerciseDao {
 
 @Dao
 interface WorkoutDao {
-    @Query("SELECT * FROM workouts ORDER BY startedAt DESC")
-    fun observeAll(): Flow<List<WorkoutEntity>>
+    // Every list is per account: several people may use the app on the same phone (null = local-only mode).
+    @Query("SELECT * FROM workouts WHERE userId IS :userId ORDER BY startedAt DESC")
+    fun observeAll(userId: String?): Flow<List<WorkoutEntity>>
 
     @Query("SELECT * FROM workouts WHERE id = :id")
     suspend fun get(id: String): WorkoutEntity?
@@ -117,11 +118,11 @@ interface WorkoutDao {
     @Query("SELECT * FROM workout_sets WHERE workoutId = :id ORDER BY position")
     suspend fun sets(id: String): List<WorkoutSetEntity>
 
-    @Query("SELECT * FROM workouts WHERE synced = 0")
-    suspend fun unsynced(): List<WorkoutEntity>
+    @Query("SELECT * FROM workouts WHERE synced = 0 AND userId = :userId")
+    suspend fun unsynced(userId: String): List<WorkoutEntity>
 
-    @Query("SELECT * FROM workouts ORDER BY startedAt DESC LIMIT 1")
-    suspend fun latest(): WorkoutEntity?
+    @Query("SELECT * FROM workouts WHERE userId IS :userId ORDER BY startedAt DESC LIMIT 1")
+    suspend fun latest(userId: String?): WorkoutEntity?
 
     @Query("UPDATE workouts SET synced = 1 WHERE id = :id")
     suspend fun markSynced(id: String)
@@ -140,8 +141,8 @@ interface WorkoutDao {
 
 @Dao
 interface RoutineDao {
-    @Query("SELECT * FROM routines ORDER BY createdAt DESC")
-    fun observeAll(): Flow<List<RoutineEntity>>
+    @Query("SELECT * FROM routines WHERE userId IS :userId ORDER BY createdAt DESC")
+    fun observeAll(userId: String?): Flow<List<RoutineEntity>>
 
     @Query("SELECT * FROM routine_items WHERE routineId = :id ORDER BY position")
     suspend fun items(id: String): List<RoutineItemEntity>
@@ -149,8 +150,8 @@ interface RoutineDao {
     @Query("SELECT * FROM routines WHERE id = :id")
     suspend fun get(id: String): RoutineEntity?
 
-    @Query("SELECT * FROM routines WHERE synced = 0")
-    suspend fun unsynced(): List<RoutineEntity>
+    @Query("SELECT * FROM routines WHERE synced = 0 AND userId = :userId")
+    suspend fun unsynced(userId: String): List<RoutineEntity>
 
     @Query("UPDATE routines SET synced = 1 WHERE id = :id")
     suspend fun markSynced(id: String)

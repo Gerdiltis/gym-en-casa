@@ -54,7 +54,12 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             val release = signingConfigs.getByName("release")
-            signingConfig = if (release.storeFile != null) release else signingConfigs.getByName("debug")
+            signingConfig = when {
+                // CI: Gradle never sees the key; .github/scripts/sign-apk.sh signs in a separate job.
+                cfg("UNSIGNED_RELEASE") == "true" -> null
+                release.storeFile != null -> release
+                else -> signingConfigs.getByName("debug")
+            }
         }
     }
 

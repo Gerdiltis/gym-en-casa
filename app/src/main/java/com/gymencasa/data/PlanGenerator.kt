@@ -39,6 +39,8 @@ class PlanGenerator @Inject constructor(
         val chosen = runCatching {
             ai.generate(d.goal, aiMinutes, d.focus, s.level, available.map { it.slug }, recent.toList(), s.pregnant, count)
         }.onFailure { Log.w(TAG, "AI failed", it) }.getOrNull()?.let { resp ->
+            // The server also falls back on its own (AI down or daily limit reached).
+            fallback = resp.source == "fallback"
             if (resp.title.isNotBlank()) title = resp.title
             resp.exerciseSlugs.mapNotNull(bySlug::get)
         }.orEmpty().ifEmpty {

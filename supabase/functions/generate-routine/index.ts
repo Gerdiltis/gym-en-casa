@@ -2,6 +2,7 @@
 // The OpenRouter key lives only in Supabase secrets (OPENROUTER_API_KEY), never in the APK.
 // The app decides sets / seconds / rest locally; this function only chooses and orders exercises.
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { LEVELS, limitFrom, readLimited, slugList } from "./limits.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -12,6 +13,11 @@ const CORS = {
 const GOALS = ["fuerza", "cardio", "tonificar", "movilidad", "parto"] as const;
 const FOCUS = ["cuerpo_completo", "tren_superior", "tren_inferior", "core"] as const;
 const DEFAULT_MODEL = "~z-ai/glm-flash-latest";
+/** AI requests per UTC day; override with the AI_DAILY_LIMIT_USER / AI_DAILY_LIMIT_GLOBAL secrets. */
+const DEFAULT_USER_LIMIT = 20;
+const DEFAULT_GLOBAL_LIMIT = 200;
+/** Output cap per request (includes the model's reasoning, if any). */
+const MAX_OUTPUT_TOKENS = 4000;
 
 type Exercise = {
   slug: string;
@@ -104,6 +110,23 @@ export function fallbackPick(pool: Exercise[], count: number, recent: string[] =
   return out;
 }
 
+/** Takes one AI request from today's quota. Fails closed: if it cannot be counted, the AI is not called. */
+async function takeQuota(userId: string): Promise<string> {
+  const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { data, error } = await admin.rpc("consume_ai_quota", {
+    p_user: userId,
+    p_user_limit: limitFrom(Deno.env.get("AI_DAILY_LIMIT_USER"), DEFAULT_USER_LIMIT),
+    p_global_limit: limitFrom(Deno.env.get("AI_DAILY_LIMIT_GLOBAL"), DEFAULT_GLOBAL_LIMIT),
+  });
+  if (error) {
+    console.error("quota check failed:", error.message);
+    return "quota_unavailable";
+  }
+  return String(data);
+}
+
 async function askModel(pool: Exercise[], body: Body, count: number, pregnant: boolean): Promise<{ title: string; slugs: string[] }> {
   const key = Deno.env.get("OPENROUTER_API_KEY");
   if (!key) throw new Error("OPENROUTER_API_KEY not set");
@@ -140,6 +163,7 @@ async function askModel(pool: Exercise[], body: Body, count: number, pregnant: b
     body: JSON.stringify({
       model,
       temperature: 0.9,
+      max_tokens: MAX_OUTPUT_TOKENS,
       messages: [{ role: "system", content: system }, { role: "user", content: user }],
       response_format: { type: "json_object" },
     }),
@@ -168,14 +192,23 @@ Deno.serve(async (req) => {
 
   let body: Body;
   try {
-    body = await req.json();
+    const text = await readLimited(req);
+    if (text === null) return json({ error: "body too large" }, 413);
+    body = JSON.parse(text);
   } catch {
     return json({ error: "invalid JSON body" }, 400);
   }
+  if (!body || typeof body !== "object") return json({ error: "invalid JSON body" }, 400);
   if (!GOALS.includes(body.goal as (typeof GOALS)[number])) return json({ error: "invalid goal" }, 400);
   if (body.focus && !FOCUS.includes(body.focus as (typeof FOCUS)[number])) return json({ error: "invalid focus" }, 400);
   const duration = Number(body.duration_min);
   if (!Number.isFinite(duration) || duration < 5 || duration > 120) return json({ error: "invalid duration_min" }, 400);
+
+  // From here on only validated values reach the prompt.
+  body.duration_min = Math.round(duration);
+  body.available_slugs = slugList(body.available_slugs);
+  body.recent_slugs = slugList(body.recent_slugs);
+  if (!LEVELS.includes(body.level ?? "")) body.level = "intermedio";
 
   const [{ data: profile }, { data: exercises, error: exError }] = await Promise.all([
     supabase.from("profiles").select("equipment,pregnant").eq("id", userData.user.id).maybeSingle(),
@@ -196,6 +229,13 @@ Deno.serve(async (req) => {
     ? Math.min(12, Math.max(2, Math.round(Number(body.count))))
     : targetCount(duration);
   const count = Math.min(wanted, pool.length);
+  const known = new Set((exercises ?? []).map((e) => e.slug));
+  body.recent_slugs = body.recent_slugs.filter((s) => known.has(s));
+
+  const quota = await takeQuota(userData.user.id);
+  if (quota !== "ok") {
+    return json({ title: "", exercise_slugs: fallbackPick(pool, count, body.recent_slugs), source: "fallback", reason: quota });
+  }
 
   try {
     const { title, slugs } = await askModel(pool, body, count, pregnant);
@@ -207,8 +247,8 @@ Deno.serve(async (req) => {
     }
     return json({ title, exercise_slugs: picked, source: "ai" });
   } catch (e) {
-    const reason = (e as Error).message.slice(0, 300);
-    console.error("AI failed, using fallback:", reason);
-    return json({ title: "", exercise_slugs: fallbackPick(pool, count, body.recent_slugs), source: "fallback", reason });
+    // Provider details stay in the server log.
+    console.error("AI failed, using fallback:", (e as Error).message.slice(0, 300));
+    return json({ title: "", exercise_slugs: fallbackPick(pool, count, body.recent_slugs), source: "fallback", reason: "ai_unavailable" });
   }
 });

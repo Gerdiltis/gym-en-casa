@@ -64,7 +64,9 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import kotlin.math.roundToInt
 
@@ -90,7 +92,16 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setDark(v: Boolean) { viewModelScope.launch { settings.setDarkTheme(v) } }
-    fun signOut() { viewModelScope.launch { auth.signOut() } }
+    fun signOut() {
+        viewModelScope.launch {
+            // Signing out closes this screen: the clean-up must finish anyway.
+            withContext(NonCancellable) {
+                auth.signOut()
+                settings.clearProfile()
+                draftStore.reset()
+            }
+        }
+    }
 }
 
 @Composable

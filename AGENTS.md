@@ -59,13 +59,14 @@ Entorno: `export JAVA_HOME=/opt/homebrew/opt/openjdk@17 ANDROID_HOME=$HOME/Libra
 | Tarea | Comando |
 |---|---|
 | Tests de dominio | `./gradlew testDebugUnitTest` |
+| Tests de la función IA | `cd supabase/functions/generate-routine && deno test limits_test.ts` |
 | APK debug | `./gradlew assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk` |
 | APK release firmado (local) | `./gradlew assembleRelease` (usa `KEYSTORE_*` de `local.properties`) |
 | Instalar en emulador/móvil | `adb install -r app/build/outputs/apk/debug/app-debug.apk` |
 | Regenerar vídeos + catálogo en el APK | `tools/videogen/.venv/bin/python -I tools/videogen/render.py --to-app` |
 | Hoja de revisión visual | `tools/videogen/.venv/bin/python -I tools/videogen/sheet.py out/sheet.png slug1 slug2` |
 | Regenerar `supabase/seed.sql` | `tools/videogen/.venv/bin/python -I tools/videogen/upload.py` |
-| Aplicar esquema + seed | `supabase db push --include-seed` |
+| Aplicar esquema + seed | `supabase db push --remote --include-seed` |
 | Desplegar la función IA | `supabase functions deploy generate-routine` |
 | Publicar versión | `git tag v0.2.0 && git push origin v0.2.0` (Actions compila, firma y crea el Release) |
 
@@ -109,6 +110,10 @@ Estilo moderno, claro y redondeado, inspirado en apps de asistente. Paleta **roj
 - **Etiquetas**: `tags` es una lista libre en el catálogo (`exercises.tags`). `calistenia` se asigna automáticamente en `exercises.py` a todo ejercicio con `equipment == ["ninguno"]` y tipo fuerza, core o cardio. La biblioteca tiene el chip de filtro "Calistenia".
 - **Músculos**: `muscle_groups` va ordenado, con el principal primero; la UI lo muestra en rojo y el resto en gris.
 - **IA**: la IA solo elige y ordena slugs. Valida siempre la respuesta contra el catálogo disponible (en la función y en `AiRoutineRepository`). Si falla, usa `SuggestionEngine`.
+  - **Límite de uso**: cada petición consume cuota diaria (día UTC) con `consume_ai_quota` (tablas `ai_usage` y `ai_usage_total`, solo escribe `service_role`). Por defecto, 20 por usuario y 200 en total; se cambian con los secretos `AI_DAILY_LIMIT_USER` y `AI_DAILY_LIMIT_GLOBAL` (0 apaga la IA). Si no se puede contar, no se llama a la IA.
+  - Todo lo que llega del cliente se valida y se acota en `limits.ts` antes de entrar en el prompt. Los errores del proveedor solo van al log.
+- **Datos por cuenta**: varias personas pueden usar el mismo móvil. Toda consulta de Room sobre entrenos o rutinas filtra por `userId`, `SyncWorker` solo sube lo de la cuenta activa y el perfil de DataStore lleva dueño (`ProfileOwner`); al cerrar sesión se borra.
+- **Actions**: fijadas por SHA de commit, con la versión en un comentario. En `release.yml`, el job `build` nunca ve la clave de firma; `publish` firma con `.github/scripts/sign-apk.sh`, que comprueba el certificado, y no usa Actions de terceros.
 - **Textos**: todos los textos de UI en español, en `res/values/strings.xml`.
 - **Dominio**: la lógica de dominio va en Kotlin puro dentro de `domain/` y con tests en `app/src/test`.
 - **Firma**: no cambies el keystore (`keystore/release.jks`). Si cambia, las actualizaciones no se instalan encima.
@@ -141,7 +146,7 @@ Para añadir un ejercicio:
 1. Añade un `ex(...)` en `tools/videogen/exercises.py`: metadatos (slug, nombre, descripción, `muscle_groups` con el principal primero, `equipment`, `type`, dificultad, unilateral, `pregnancy`, `tags`), keyframes y props (`chair`, `wall`, `step`, `sofa`, `mat`, `foam`, `ball`, `post`, `towel`, `backpack`, `dumbbell`, `bottle`, `band`).
 2. Revísalo con `sheet.py`.
 3. `render.py --to-app` y `upload.py` (más `--upload` si quieres el vídeo en Storage).
-4. `supabase db push --include-seed`.
+4. `supabase db push --remote --include-seed`.
 
 Si cambia la hoja del avatar, vuelve a ejecutar `extract_avatar.py`; las coordenadas del recorte están en ese script.
 

@@ -33,7 +33,7 @@ class SyncWorker @AssistedInject constructor(
         val client = supabase.client ?: return Result.success()
         val uid = auth.userId ?: return Result.success()
         return try {
-            for (w in workoutDao.unsynced()) {
+            for (w in workoutDao.unsynced(uid)) {
                 client.from("workout_sessions").upsert(
                     WorkoutSessionDto(
                         w.id, uid, w.title, w.mode, w.goal, w.durationTargetMin,
@@ -47,7 +47,7 @@ class SyncWorker @AssistedInject constructor(
                 if (sets.isNotEmpty()) client.from("session_sets").upsert(sets)
                 workoutDao.markSynced(w.id)
             }
-            for (r in routineDao.unsynced()) {
+            for (r in routineDao.unsynced(uid)) {
                 client.from("routines").upsert(RoutineDto(r.id, uid, r.name, r.goal, r.durationTargetMin, r.format, r.rounds, r.roundRestSeconds))
                 val items = routineDao.items(r.id).map {
                     RoutineItemDto(r.id, uid, it.position, it.exerciseSlug, it.sets, it.workSeconds)
